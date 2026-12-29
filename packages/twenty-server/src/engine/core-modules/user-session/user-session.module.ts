@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 
 import { AppTokenEntity } from 'src/engine/core-modules/app-token/app-token.entity';
+import { CentralAuthSessionModule } from 'src/engine/core-modules/central-auth/central-auth-session.module';
 import { EventLogEmitterModule } from 'src/engine/core-modules/event-logs/emit/event-log-emitter.module';
 import { JwtModule } from 'src/engine/core-modules/jwt/jwt.module';
 import { UserSessionCleanupCronCommand } from 'src/engine/core-modules/user-session/crons/commands/user-session-cleanup.cron.command';
@@ -13,6 +14,7 @@ import { UserSessionResolver } from 'src/engine/core-modules/user-session/user-s
 
 @Module({
   imports: [
+    CentralAuthSessionModule,
     TypeOrmModule.forFeature([UserSessionEntity, AppTokenEntity]),
     JwtModule,
     EventLogEmitterModule,

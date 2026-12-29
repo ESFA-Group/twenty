@@ -24,6 +24,7 @@ import { type WorkspaceAgnosticTokenJwtPayload } from 'src/engine/core-modules/a
 import { InjectCacheStorage } from 'src/engine/core-modules/cache-storage/decorators/cache-storage.decorator';
 import { CacheStorageService } from 'src/engine/core-modules/cache-storage/services/cache-storage.service';
 import { CacheStorageNamespace } from 'src/engine/core-modules/cache-storage/types/cache-storage-namespace.enum';
+import { CentralAuthSessionService } from 'src/engine/core-modules/central-auth/central-auth-session.service';
 import { EventLogEmitterService } from 'src/engine/core-modules/event-logs/emit/event-log-emitter.service';
 import { AUTH_SESSION_EVENT } from 'src/engine/core-modules/event-logs/emit/events/workspace-event/auth-session/auth-session';
 import { JwtWrapperService } from 'src/engine/core-modules/jwt/services/jwt-wrapper.service';
@@ -37,6 +38,7 @@ import { extractCloudflareGeolocationFromRequest } from 'src/engine/core-modules
 import { isRequestOriginAllowed } from 'src/engine/core-modules/user-session/utils/is-request-origin-allowed.util';
 import { generateUserSessionToken } from 'src/engine/core-modules/user-session/utils/generate-user-session-token.util';
 import { hashUserSessionToken } from 'src/engine/core-modules/user-session/utils/hash-user-session-token.util';
+import { AuthProviderEnum } from 'src/engine/core-modules/workspace/types/workspace.type';
 
 const USER_SESSION_CACHE_TTL_MS = 60 * 1000;
 const USER_SESSION_MAX_TOUCH_INTERVAL_MS = 5 * 60 * 1000;
@@ -74,14 +76,17 @@ export class UserSessionService {
     private readonly jwtWrapperService: JwtWrapperService,
     private readonly eventLogEmitterService: EventLogEmitterService,
     private readonly userSessionCookieService: UserSessionCookieService,
+    private readonly centralAuthSessionService: CentralAuthSessionService,
   ) {}
 
   async issueSessionForTokenPair({
     tokenPair,
     request,
+    centralAuthLoginToken,
   }: {
     tokenPair: AuthTokenPair;
     request: Request;
+    centralAuthLoginToken?: string;
   }): Promise<void> {
     const response = request.res;
 
@@ -119,6 +124,26 @@ export class UserSessionService {
 
       // Create the replacement first so a failed insert leaves the browser its working credential.
       const { sessionToken, session } = await this.createSession(sessionInput);
+
+      if (session.authProvider === AuthProviderEnum.CentralAuth) {
+        try {
+          if (!isNonEmptyString(centralAuthLoginToken)) {
+            throw buildInvalidSessionException();
+          }
+
+          await this.centralAuthSessionService.bind(
+            centralAuthLoginToken,
+            session,
+          );
+        } catch (error) {
+          await this.revokeSessionEntity(
+            session,
+            UserSessionRevokedReason.UserRevoked,
+          );
+
+          throw error;
+        }
+      }
 
       this.userSessionCookieService.attachSessionTokenToResponse(
         response,
@@ -538,14 +563,27 @@ export class UserSessionService {
   }: {
     sessionToken?: string;
     refreshToken?: string;
-  }): Promise<void> {
+  }): Promise<boolean> {
     try {
       if (isNonEmptyString(sessionToken)) {
-        await this.revokeSessionByToken(
-          sessionToken,
-          UserSessionRevokedReason.UserSignOut,
-        );
+        const session = await this.findSessionByToken(sessionToken);
+
+        if (isDefined(session)) {
+          const shouldEndCentralSession =
+            session.authProvider === AuthProviderEnum.CentralAuth &&
+            this.isSessionActive(session);
+          const wasRevoked = await this.revokeSessionEntity(
+            session,
+            UserSessionRevokedReason.UserSignOut,
+          );
+
+          if (shouldEndCentralSession && wasRevoked) {
+            return await this.centralAuthSessionService.signOut(session.id);
+          }
+        }
       }
+
+      return true;
     } finally {
       if (isNonEmptyString(refreshToken)) {
         await this.revokePresentedRefreshToken(refreshToken);

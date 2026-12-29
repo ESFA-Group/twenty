@@ -1,6 +1,8 @@
 import { Injectable, UnauthorizedException } from '@nestjs/common';
 
+import { decode } from 'jsonwebtoken';
 import * as oauth from 'oauth4webapi';
+import { AppPath } from 'twenty-shared/types';
 import * as z from 'zod';
 
 export type CentralAuthTransaction = {
@@ -25,7 +27,7 @@ const parseTrustedUrl = (value: string): URL => {
   if (
     url.username ||
     url.password ||
-    url.hash ||
+    url.href.includes('#') ||
     (url.protocol !== 'https:' &&
       !(
         url.protocol === 'http:' &&
@@ -70,6 +72,7 @@ const readConfiguration = () => {
       workspaceId: config.CENTRAL_AUTH_WORKSPACE_ID.toLowerCase(),
       bindings: new Map(entries),
       redirectUri: new URL('/auth/central/callback', server).href,
+      postLogoutRedirectUri: new URL(AppPath.SignInUp, server).href,
     };
   } catch {
     return;
@@ -79,6 +82,19 @@ const readConfiguration = () => {
 type CentralAuthConfiguration = NonNullable<
   ReturnType<typeof readConfiguration>
 >;
+
+const hasExpectedSessionClaims = (
+  claims: { iss?: unknown; aud?: unknown; azp?: unknown; sid?: unknown },
+  config: CentralAuthConfiguration,
+): boolean =>
+  claims.iss === config.issuerIdentifier &&
+  (claims.aud === config.client.client_id ||
+    (Array.isArray(claims.aud) &&
+      claims.aud.length === 1 &&
+      claims.aud[0] === config.client.client_id)) &&
+  (claims.azp === undefined || claims.azp === config.client.client_id) &&
+  typeof claims.sid === 'string' &&
+  claims.sid.trim() !== '';
 
 export const getCentralAuthBinding = (subject: string) => {
   const config = readConfiguration();
@@ -133,6 +149,7 @@ export class CentralAuthService {
     userId: string;
     workspaceId: string;
     email: string;
+    idToken: string;
   }> {
     try {
       if (
@@ -181,14 +198,8 @@ export class CentralAuthService {
       if (
         !claims ||
         !userId ||
-        claims.iss !== config.issuerIdentifier ||
-        (claims.aud !== config.client.client_id &&
-          !(
-            Array.isArray(claims.aud) &&
-            claims.aud.length === 1 &&
-            claims.aud[0] === config.client.client_id
-          )) ||
-        (claims.azp !== undefined && claims.azp !== config.client.client_id) ||
+        !tokens.id_token ||
+        !hasExpectedSessionClaims(claims, config) ||
         !Number.isFinite(claims.exp) ||
         !Number.isFinite(claims.iat) ||
         claims.exp <= now ||
@@ -209,9 +220,47 @@ export class CentralAuthService {
         userId,
         workspaceId: config.workspaceId,
         email: claims.email,
+        idToken: tokens.id_token,
       };
     } catch {
       throw new UnauthorizedException('Central authentication failed');
+    }
+  }
+
+  async endSession(idToken: string): Promise<void> {
+    try {
+      const config = this.getConfiguration();
+      const claims = decode(idToken);
+
+      // The previously validated token must still belong to the configured provider and client.
+      if (
+        !claims ||
+        typeof claims === 'string' ||
+        !hasExpectedSessionClaims(claims, config)
+      ) {
+        throw new Error('Invalid central authentication session');
+      }
+
+      const { endSessionUrl } = await this.discover(config);
+      const response = await fetch(endSessionUrl, {
+        method: 'POST',
+        body: new URLSearchParams({
+          client_id: config.client.client_id,
+          id_token_hint: idToken,
+          post_logout_redirect_uri: config.postLogoutRedirectUri,
+        }),
+        redirect: 'manual',
+        signal: AbortSignal.timeout(10_000),
+      });
+
+      if (
+        ![302, 303].includes(response.status) ||
+        response.headers.get('location') !== config.postLogoutRedirectUri
+      ) {
+        throw new Error('Invalid central authentication logout response');
+      }
+    } catch {
+      throw new Error('Central authentication logout failed');
     }
   }
 
@@ -241,6 +290,8 @@ export class CentralAuthService {
       !metadata.authorization_endpoint ||
       !metadata.token_endpoint ||
       !metadata.jwks_uri ||
+      typeof metadata.end_session_endpoint !== 'string' ||
+      !metadata.end_session_endpoint ||
       !metadata.code_challenge_methods_supported?.includes('S256')
     ) {
       throw new Error('Invalid central authentication discovery');
@@ -261,9 +312,16 @@ export class CentralAuthService {
       }
     }
 
+    const endSessionUrl = parseTrustedUrl(metadata.end_session_endpoint);
+
+    if (endSessionUrl.origin !== config.issuer.origin) {
+      throw new Error('Invalid central authentication logout endpoint');
+    }
+
     return {
       metadata,
       authorizationUrl: new URL(metadata.authorization_endpoint),
+      endSessionUrl,
     };
   }
 }

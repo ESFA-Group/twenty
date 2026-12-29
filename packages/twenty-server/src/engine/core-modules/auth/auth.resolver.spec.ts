@@ -2,6 +2,8 @@ import { type CanActivate, Logger } from '@nestjs/common';
 import { Test, type TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 
+import { type Request } from 'express';
+
 import { ApiKeyService } from 'src/engine/core-modules/api-key/services/api-key.service';
 import { AppTokenEntity } from 'src/engine/core-modules/app-token/app-token.entity';
 import { AuthExceptionCode } from 'src/engine/core-modules/auth/auth.exception';
@@ -76,6 +78,8 @@ describe('AuthResolver', () => {
     findUserByIdOrThrow: jest.Mock;
     markEmailAsVerified: jest.Mock;
   };
+  let userSessionService: { signOut: jest.Mock };
+  let userSessionCookieService: { clearSessionCookie: jest.Mock };
   let workspaceDomainsService: {
     buildWorkspaceURL: jest.Mock;
     getWorkspaceByOriginOrDefaultWorkspace: jest.Mock;
@@ -152,11 +156,18 @@ describe('AuthResolver', () => {
           provide: UserSessionService,
           useValue: {
             issueSessionForTokenPair: jest.fn(),
+            signOut: jest.fn(),
           },
         },
         {
           provide: UserSessionCookieService,
-          useValue: {},
+          useValue: {
+            extractSessionTokenFromRequest: jest
+              .fn()
+              .mockReturnValue('session'),
+            hasSessionCookie: jest.fn().mockReturnValue(true),
+            clearSessionCookie: jest.fn(),
+          },
         },
         {
           provide: UserWorkspaceService,
@@ -265,7 +276,11 @@ describe('AuthResolver', () => {
         },
         {
           provide: TwentyConfigService,
-          useValue: {},
+          useValue: {
+            get: jest.fn((name: string) =>
+              name === 'SERVER_URL' ? 'https://crm.example.com' : undefined,
+            ),
+          },
         },
         {
           provide: EventLogEmitterService,
@@ -294,12 +309,41 @@ describe('AuthResolver', () => {
     signInUpService = module.get(SignInUpService);
     throttlerService = module.get<ThrottlerService>(ThrottlerService);
     userService = module.get(UserService);
+    userSessionService = module.get(UserSessionService);
+    userSessionCookieService = module.get(UserSessionCookieService);
     workspaceDomainsService = module.get(WorkspaceDomainsService);
   });
 
   it('should be defined', () => {
     expect(resolver).toBeDefined();
   });
+
+  it.each([true, false])(
+    'clears the local session with central sign-out result %s',
+    async (centralSignOutSucceeded) => {
+      userSessionService.signOut.mockResolvedValue(centralSignOutSucceeded);
+      const response = { cookie: jest.fn() };
+      const request = { res: response } as unknown as Request;
+
+      await expect(resolver.signOut({ req: request }, undefined)).resolves.toBe(
+        true,
+      );
+
+      expect(userSessionCookieService.clearSessionCookie).toHaveBeenCalledWith(
+        response,
+      );
+
+      if (centralSignOutSucceeded) {
+        expect(response.cookie).not.toHaveBeenCalled();
+      } else {
+        expect(response.cookie).toHaveBeenCalledWith(
+          'twenty-central-reauth',
+          '1',
+          { httpOnly: true, secure: true, sameSite: 'lax', path: '/' },
+        );
+      }
+    },
+  );
 
   describe('password authentication provider propagation', () => {
     const user = { id: 'user-id', email: 'test@example.com' };

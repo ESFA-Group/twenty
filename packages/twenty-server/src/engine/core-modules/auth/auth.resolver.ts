@@ -89,6 +89,7 @@ import { IMPERSONATION_DENIAL_LOG_MESSAGE_BY_REASON } from 'src/engine/core-modu
 import { ImpersonationAuthorizationService } from 'src/engine/core-modules/impersonation/services/impersonation-authorization.service';
 import { SsoGraphqlApiExceptionFilter } from 'src/engine/core-modules/sso/filters/sso-graphql-api-exception.filter';
 import { SsoService } from 'src/engine/core-modules/sso/services/sso.service';
+import { TwentyConfigService } from 'src/engine/core-modules/twenty-config/twenty-config.service';
 import { TwoFactorAuthenticationRecoveryCodeRedemptionDTO } from 'src/engine/core-modules/two-factor-authentication/dto/two-factor-authentication-recovery-code-redemption.dto';
 import { TwoFactorAuthenticationRecoveryCodeVerificationInput } from 'src/engine/core-modules/two-factor-authentication/dto/two-factor-authentication-recovery-code-verification.input';
 import { TwoFactorAuthenticationVerificationInput } from 'src/engine/core-modules/two-factor-authentication/dto/two-factor-authentication-verification.input';
@@ -97,6 +98,7 @@ import { TwoFactorAuthenticationExceptionFilter } from 'src/engine/core-modules/
 import { TwoFactorAuthenticationService } from 'src/engine/core-modules/two-factor-authentication/two-factor-authentication.service';
 import { UserSessionCookieService } from 'src/engine/core-modules/user-session/services/user-session-cookie.service';
 import { UserSessionService } from 'src/engine/core-modules/user-session/services/user-session.service';
+import { isSecureCookieDeployment } from 'src/engine/core-modules/user-session/utils/is-secure-cookie-deployment.util';
 import { UserWorkspaceEntity } from 'src/engine/core-modules/user-workspace/user-workspace.entity';
 import { UserWorkspaceService } from 'src/engine/core-modules/user-workspace/user-workspace.service';
 import { UserService } from 'src/engine/core-modules/user/services/user.service';
@@ -226,6 +228,7 @@ export class AuthResolver {
     private readonly userSessionCookieService: UserSessionCookieService,
     private readonly fileUrlService: FileUrlService,
     private readonly passwordSignInThrottlerService: PasswordSignInThrottlerService,
+    private readonly twentyConfigService: TwentyConfigService,
   ) {}
 
   @UseGuards(CaptchaGuard, PublicEndpointGuard, NoPermissionGuard)
@@ -526,6 +529,10 @@ export class AuthResolver {
     await this.userSessionService.issueSessionForTokenPair({
       tokenPair: authTokens.tokens,
       request: context.req,
+      centralAuthLoginToken:
+        authProvider === AuthProviderEnum.CentralAuth
+          ? twoFactorAuthenticationVerificationInput.loginToken
+          : undefined,
     });
 
     return authTokens;
@@ -584,6 +591,10 @@ export class AuthResolver {
     await this.userSessionService.issueSessionForTokenPair({
       tokenPair: authTokens.tokens,
       request: context.req,
+      centralAuthLoginToken:
+        authProvider === AuthProviderEnum.CentralAuth
+          ? recoveryCodeVerificationInput.loginToken
+          : undefined,
     });
 
     return {
@@ -1026,6 +1037,10 @@ export class AuthResolver {
     await this.userSessionService.issueSessionForTokenPair({
       tokenPair: authTokens.tokens,
       request: context.req,
+      centralAuthLoginToken:
+        tokenPayload.authProvider === AuthProviderEnum.CentralAuth
+          ? getAuthTokensFromLoginTokenInput.loginToken
+          : undefined,
     });
 
     return authTokens;
@@ -1291,13 +1306,25 @@ export class AuthResolver {
     refreshToken: string | undefined,
   ): Promise<boolean> {
     try {
-      await this.userSessionService.signOut({
+      const centralSignOutSucceeded = await this.userSessionService.signOut({
         sessionToken:
           this.userSessionCookieService.extractSessionTokenFromRequest(
             context.req,
           ),
         refreshToken,
       });
+
+      if (!centralSignOutSucceeded && isDefined(context.req.res)) {
+        context.req.res.cookie('twenty-central-reauth', '1', {
+          httpOnly: true,
+          secure: isSecureCookieDeployment({
+            serverUrl: this.twentyConfigService.get('SERVER_URL'),
+            sameSite: 'lax',
+          }),
+          sameSite: 'lax',
+          path: '/',
+        });
+      }
     } finally {
       // Public, and SameSite=Lax keeps the cookie off cross-site POSTs: clearing unconditionally lets any site sign visitors out
       if (

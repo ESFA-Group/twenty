@@ -9,8 +9,10 @@ mailboxes. Existing sign-in and recovery methods remain available.
 Register a confidential client with authorization code flow, S256 PKCE,
 `client_secret_basic` and RS256 ID tokens. Register only the exact callback
 `https://crm.example.com/auth/central/callback` on your canonical Twenty origin.
-Disable implicit and password grants. The provider must advertise S256 in its
-discovery document and return a signed ID token with one client audience,
+Register `https://crm.example.com/welcome` as the exact valid post-logout
+redirect URI. Disable implicit and password grants. The provider must advertise
+S256 and an `end_session_endpoint` on the issuer origin in discovery. It must
+return a signed ID token with one client audience, a session ID (`sid`),
 `email`, boolean `email_verified` and a `groups` array of strings. For Keycloak,
 add a Group Membership mapper to the ID token and enable full group paths.
 
@@ -37,6 +39,23 @@ Restart the server after changing configuration. Missing or invalid settings
 hide the button and disable both login routes. Exclude callback query strings
 from ingress and application request logs.
 
+## Sign-out
+
+Twenty stores the verified ID token encrypted in its session cache, first for
+the login exchange and then for the lifetime of the individual Twenty session.
+Use shared Redis and the same Twenty encryption key on every replica.
+
+Explicit sign-out revokes the Twenty session first. For central sessions it
+then sends the ID token hint by server-side POST to end the associated Keycloak
+session. Keycloak must return a redirect to the registered sign-in page without
+confirmation. Password sign-out leaves Keycloak alone.
+
+If the hint is missing (including sessions created before this change) or
+Keycloak logout cannot be confirmed, the server logs a warning and sets a
+browser cookie requesting fresh credentials on the next central login.
+The Keycloak session may still be active elsewhere. This flow does not run
+browser-based front-channel logout for other applications.
+
 ## Acceptance and rollback
 
 1. Verify the local recovery login in a separate browser. Confirm the new button
@@ -46,7 +65,8 @@ from ingress and application request logs.
    enrolled MFA and sign out. Confirm an unbound identity, missing grant,
    mismatched email and disabled local user all fail.
 3. Remove a grant and repeat sign-in. Group membership is checked on new logins.
-   Twenty sign-out ends the local session only. For immediate offboarding,
+   After central sign-out, verify the corresponding session is gone in Keycloak
+   and the same browser prompts for credentials. For immediate offboarding,
    revoke existing Twenty and provider sessions and disable local access too.
 4. To roll back, remove the central settings, restart the server, revoke
    outstanding sessions and disable the client at the issuer. No provider

@@ -34,6 +34,7 @@ const METADATA = {
   authorization_endpoint: `${ISSUER}/authorize`,
   token_endpoint: `${ISSUER}/token`,
   jwks_uri: `${ISSUER}/jwks`,
+  end_session_endpoint: `${ISSUER}/logout`,
   code_challenge_methods_supported: ['S256'],
   id_token_signing_alg_values_supported: ['RS256'],
 };
@@ -46,12 +47,14 @@ describe('CentralAuthService', () => {
   >;
   let metadata: typeof METADATA;
   let idToken: string;
+  let logoutResponse: Response;
 
   beforeEach(() => {
     jest.useRealTimers();
     jest.replaceProperty(process, 'env', { ...process.env, ...CONFIG });
     service = new CentralAuthService();
     metadata = { ...METADATA };
+    logoutResponse = Response.redirect(`${CONFIG.SERVER_URL}/welcome`);
     fetchMock = jest
       .spyOn(globalThis, 'fetch')
       .mockImplementation(async (input) => {
@@ -75,6 +78,8 @@ describe('CentralAuthService', () => {
                 },
               ],
             });
+          case METADATA.end_session_endpoint:
+            return logoutResponse;
           default:
             throw new Error('Unexpected request');
         }
@@ -98,6 +103,7 @@ describe('CentralAuthService', () => {
         iss: ISSUER,
         aud: CLIENT_ID,
         azp: CLIENT_ID,
+        sid: 'example-session',
         nonce: transaction.nonce,
         iat: now,
         exp: now + 300,
@@ -144,6 +150,7 @@ describe('CentralAuthService', () => {
       userId: USER_ID,
       workspaceId: WORKSPACE_ID,
       email: 'staff@example.com',
+      idToken,
     });
 
     const tokenRequest = fetchMock.mock.calls.find(
@@ -176,6 +183,9 @@ describe('CentralAuthService', () => {
     ['audience', { aud: 'other-client' }],
     ['additional audience', { aud: [CLIENT_ID, 'other-client'] }],
     ['authorized party', { azp: 'other-client' }],
+    ['missing session', { sid: undefined }],
+    ['empty session', { sid: ' ' }],
+    ['malformed session', { sid: 42 }],
     ['nonce', { nonce: 'incorrect-nonce' }],
     ['expiry', { exp: 1 }],
     ['issued at', { iat: 4_102_444_800 }],
@@ -211,11 +221,83 @@ describe('CentralAuthService', () => {
     { code_challenge_methods_supported: ['plain'] },
     { authorization_endpoint: 'http://identity.example.com/authorize' },
     { token_endpoint: 'http://localhost:3001/token' },
+    { end_session_endpoint: '' },
+    { end_session_endpoint: 'https://other.example.com/logout' },
+    { end_session_endpoint: 'https://user@identity.example.com/logout' },
+    { end_session_endpoint: `${ISSUER}/logout#fragment` },
+    { end_session_endpoint: `${ISSUER}/logout#` },
   ])('rejects invalid discovery metadata', async (overrides) => {
     metadata = { ...metadata, ...overrides };
 
     await expect(service.start()).rejects.toThrow(
       'Central authentication unavailable',
+    );
+  });
+
+  it('ends the original session even after the ID token expires', async () => {
+    const { transaction } = await service.start();
+
+    idToken = issueIdToken(transaction, { exp: 1 });
+    await expect(service.endSession(idToken)).resolves.toBeUndefined();
+
+    const logoutRequest = fetchMock.mock.calls.find(
+      ([input]) => String(input) === METADATA.end_session_endpoint,
+    );
+
+    expect(logoutRequest?.[1]).toMatchObject({
+      method: 'POST',
+      redirect: 'manual',
+      signal: expect.any(AbortSignal),
+    });
+    expect(
+      Object.fromEntries(new URLSearchParams(String(logoutRequest?.[1]?.body))),
+    ).toEqual({
+      client_id: CLIENT_ID,
+      id_token_hint: idToken,
+      post_logout_redirect_uri: `${CONFIG.SERVER_URL}/welcome`,
+    });
+    expect(new Headers(logoutRequest?.[1]?.headers).has('authorization')).toBe(
+      false,
+    );
+    expect(new Headers(logoutRequest?.[1]?.headers).has('cookie')).toBe(false);
+  });
+
+  it.each([
+    { iss: 'https://other.example.com/realms/staff' },
+    { aud: 'other-client' },
+    { aud: [CLIENT_ID, 'other-client'] },
+    { azp: 'other-client' },
+    { sid: undefined },
+  ])(
+    'does not send an ID token with unexpected session claims',
+    async (overrides) => {
+      const { transaction } = await service.start();
+
+      fetchMock.mockClear();
+      idToken = issueIdToken(transaction, overrides);
+
+      await expect(service.endSession(idToken)).rejects.toThrow(
+        'Central authentication logout failed',
+      );
+      expect(fetchMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    { status: 200 },
+    {
+      status: 302,
+      headers: { location: 'https://other.example.com/welcome' },
+    },
+    { status: 400 },
+  ])('rejects unsuccessful logout responses', async (response) => {
+    const { transaction } = await service.start();
+
+    idToken = issueIdToken(transaction);
+    logoutResponse = new Response(null, response);
+
+    await expect(service.endSession(idToken)).rejects.toThrow(
+      'Central authentication logout failed',
     );
   });
 

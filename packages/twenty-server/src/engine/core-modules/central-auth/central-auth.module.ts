@@ -3,7 +3,7 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 
 import { TokenModule } from 'src/engine/core-modules/auth/token/token.module';
 import { CentralAuthController } from 'src/engine/core-modules/central-auth/central-auth.controller';
-import { CentralAuthService } from 'src/engine/core-modules/central-auth/central-auth.service';
+import { CentralAuthSessionModule } from 'src/engine/core-modules/central-auth/central-auth-session.module';
 import { WorkspaceDomainsModule } from 'src/engine/core-modules/domain/workspace-domains/workspace-domains.module';
 import { ThrottlerModule } from 'src/engine/core-modules/throttler/throttler.module';
 import { UserWorkspaceEntity } from 'src/engine/core-modules/user-workspace/user-workspace.entity';
@@ -12,6 +12,7 @@ import { WorkspaceEntity } from 'src/engine/core-modules/workspace/workspace.ent
 
 @Module({
   imports: [
+    CentralAuthSessionModule,
     TokenModule,
     WorkspaceDomainsModule,
     ThrottlerModule,
@@ -22,6 +23,5 @@ import { WorkspaceEntity } from 'src/engine/core-modules/workspace/workspace.ent
     ]),
   ],
   controllers: [CentralAuthController],
-  providers: [CentralAuthService],
 })
 export class CentralAuthModule {}

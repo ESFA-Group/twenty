@@ -7,6 +7,7 @@ import { WorkspaceActivationStatus } from 'twenty-shared/workspace';
 import { LoginTokenService } from 'src/engine/core-modules/auth/token/services/login-token.service';
 import { CacheStorageNamespace } from 'src/engine/core-modules/cache-storage/types/cache-storage-namespace.enum';
 import { assertCentralAuthLoginAccessOrThrow } from 'src/engine/core-modules/central-auth/assert-central-auth-login-access-or-throw.util';
+import { CentralAuthSessionService } from 'src/engine/core-modules/central-auth/central-auth-session.service';
 import { CentralAuthController } from 'src/engine/core-modules/central-auth/central-auth.controller';
 import { CentralAuthService } from 'src/engine/core-modules/central-auth/central-auth.service';
 import { WorkspaceDomainsService } from 'src/engine/core-modules/domain/workspace-domains/services/workspace-domains.service';
@@ -34,6 +35,7 @@ const WORKSPACE = {
   activationStatus: WorkspaceActivationStatus.ACTIVE,
 };
 const IDENTITY = {
+  idToken: 'provider-id-token',
   subject: SUBJECT,
   userId: USER_ID,
   workspaceId: WORKSPACE_ID,
@@ -54,6 +56,7 @@ describe('CentralAuthController', () => {
     finish: jest.fn(),
   };
   const userRepository = { findOneBy: jest.fn() };
+  const centralAuthSessionService = { prepare: jest.fn() };
   const workspaceRepository = { findOneBy: jest.fn() };
   const userWorkspaceRepository = { findOneBy: jest.fn() };
   const loginTokenService = { generateLoginToken: jest.fn() };
@@ -101,6 +104,10 @@ describe('CentralAuthController', () => {
       providers: [
         CentralAuthController,
         { provide: CentralAuthService, useValue: centralAuthService },
+        {
+          provide: CentralAuthSessionService,
+          useValue: centralAuthSessionService,
+        },
         { provide: TwentyConfigService, useValue: { get: () => SERVER_URL } },
         { provide: LoginTokenService, useValue: loginTokenService },
         {
@@ -197,10 +204,39 @@ describe('CentralAuthController', () => {
       AuthProviderEnum.CentralAuth,
       { centralAuthIdentity: { subject: SUBJECT, userId: USER_ID } },
     );
+    expect(centralAuthSessionService.prepare).toHaveBeenCalledWith(
+      { token: 'test-login-token' },
+      IDENTITY.idToken,
+    );
     expect(response.redirect).toHaveBeenLastCalledWith(
       `${SERVER_URL}/verify#loginToken=test-login-token`,
     );
     expect(response.clearCookie).toHaveBeenCalled();
+  });
+
+  it('requires fresh credentials after a failed provider logout until login succeeds', async () => {
+    const cookie = 'twenty-central-reauth=1';
+
+    await controller.login(
+      browserRequest(cookie),
+      response as unknown as Response,
+    );
+
+    expect(response.redirect).toHaveBeenCalledWith(
+      'https://identity.example.com/authorize?prompt=login',
+    );
+    expect(response.clearCookie).not.toHaveBeenCalled();
+
+    const [cookieName, browserId] = response.cookie.mock.calls[0];
+
+    await completeLogin(
+      browserRequest(`${cookie}; ${cookieName}=${browserId}`),
+    );
+
+    expect(response.clearCookie).toHaveBeenCalledWith(
+      'twenty-central-reauth',
+      expect.objectContaining({ httpOnly: true, secure: true, path: '/' }),
+    );
   });
 
   it('rejects concurrent callback replay', async () => {
