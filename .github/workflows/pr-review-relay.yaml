@@ -1,11 +1,18 @@
-name: "Upstream - PR Review Relay"
+name: PR Review Relay
+
+# pull_request_review runs the PR's own copy of a workflow, so the sensitive
+# paths gate listens to this run via workflow_run and evaluates from main.
 on:
-  push:
-    branches: [dev/eyeholeman0]
+  pull_request_review:
+    types: [submitted, dismissed]
+
 permissions: {}
+
 jobs:
-  register:
-    if: false
+  relay:
     runs-on: ubuntu-latest
+    timeout-minutes: 2
     steps:
-      - run: exit 1
+      - run: 'echo "Review event on PR $PR_NUMBER"'
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
