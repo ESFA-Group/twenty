@@ -15,6 +15,7 @@ import {
 import { AuthGraphqlApiExceptionFilter } from 'src/engine/core-modules/auth/filters/auth-graphql-api-exception.filter';
 import { LoginTokenService } from 'src/engine/core-modules/auth/token/services/login-token.service';
 import { assertLoginTokenIsNotForImpersonation } from 'src/engine/core-modules/auth/utils/assert-login-token-is-not-for-impersonation.util';
+import { assertCentralAuthLoginAccessOrThrow } from 'src/engine/core-modules/central-auth/assert-central-auth-login-access-or-throw.util';
 import { WorkspaceDomainsService } from 'src/engine/core-modules/domain/workspace-domains/services/workspace-domains.service';
 import { ThrottlerGraphqlApiExceptionFilter } from 'src/engine/core-modules/throttler/filters/throttler-graphql-api-exception.filter';
 import { TwentyConfigService } from 'src/engine/core-modules/twenty-config/twenty-config.service';
@@ -141,6 +142,12 @@ export class TwoFactorAuthenticationResolver {
     }
 
     const user = await this.userService.findUserByEmailOrThrow(userEmail);
+
+    assertCentralAuthLoginAccessOrThrow({
+      loginToken: loginTokenPayload,
+      user,
+      workspace,
+    });
 
     if (
       this.twentyConfigService.get('IS_EMAIL_VERIFICATION_REQUIRED') &&

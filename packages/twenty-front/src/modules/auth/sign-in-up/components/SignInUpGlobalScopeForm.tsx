@@ -11,6 +11,7 @@ import { FormProvider } from 'react-hook-form';
 import { Button } from 'twenty-ui/primitives/input';
 
 import { StyledOnboardingContentContainer } from '@/auth/components/StyledOnboardingContentContainer';
+import { SignInUpWithCentralAuth } from '@/auth/sign-in-up/components/internal/SignInUpWithCentralAuth';
 import { SignInUpWithCredentials } from '@/auth/sign-in-up/components/internal/SignInUpWithCredentials';
 import { SignInUpWithGoogle } from '@/auth/sign-in-up/components/internal/SignInUpWithGoogle';
 import { SignInUpWithMicrosoft } from '@/auth/sign-in-up/components/internal/SignInUpWithMicrosoft';
@@ -252,6 +253,7 @@ export const SignInUpGlobalScopeForm = () => {
           {authProviders.microsoft && (
             <SignInUpWithMicrosoft action={socialSsoAction} isGlobalScope />
           )}
+          {signInUpMode === SignInUpMode.SignIn && <SignInUpWithCentralAuth />}
           {(authProviders.google || authProviders.microsoft) && (
             <Separator style={{ marginBlock: themeCssVariables.spacing[3] }} />
           )}

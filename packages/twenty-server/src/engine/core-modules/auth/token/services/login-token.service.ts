@@ -34,7 +34,10 @@ export class LoginTokenService {
     email: string,
     workspaceId: string,
     authProvider: AuthProviderEnum,
-    options?: { impersonatorUserWorkspaceId?: string },
+    options?: Pick<
+      LoginTokenJwtPayload,
+      'impersonatorUserWorkspaceId' | 'centralAuthIdentity'
+    >,
   ): Promise<AuthToken> {
     if (!Object.values(AuthProviderEnum).includes(authProvider)) {
       throw new AuthException(
@@ -49,6 +52,7 @@ export class LoginTokenService {
       workspaceId,
       authProvider,
       impersonatorUserWorkspaceId: options?.impersonatorUserWorkspaceId,
+      centralAuthIdentity: options?.centralAuthIdentity,
       jti: crypto.randomUUID(),
     };
 

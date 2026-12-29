@@ -1,4 +1,5 @@
 import { StyledOnboardingContentContainer } from '@/auth/components/StyledOnboardingContentContainer';
+import { SignInUpWithCentralAuth } from '@/auth/sign-in-up/components/internal/SignInUpWithCentralAuth';
 import { SignInUpWithCredentials } from '@/auth/sign-in-up/components/internal/SignInUpWithCredentials';
 import { SignInUpWithGoogle } from '@/auth/sign-in-up/components/internal/SignInUpWithGoogle';
 import { SignInUpWithMicrosoft } from '@/auth/sign-in-up/components/internal/SignInUpWithMicrosoft';
@@ -53,6 +54,8 @@ export const SignInUpWorkspaceScopeForm = () => {
         )}
 
         {providers.sso.length > 0 && <SignInUpWithSso />}
+
+        {signInUpMode === SignInUpMode.SignIn && <SignInUpWithCentralAuth />}
 
         {(providers.google ||
           providers.microsoft ||

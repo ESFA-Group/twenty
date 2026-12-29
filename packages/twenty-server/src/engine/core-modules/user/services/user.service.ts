@@ -276,7 +276,10 @@ export class UserService {
     userId: string;
     authProvider: AuthProviderEnum | undefined;
   }): Promise<boolean> {
-    if (authProvider !== AuthProviderEnum.SSO) {
+    if (
+      authProvider !== AuthProviderEnum.SSO &&
+      authProvider !== AuthProviderEnum.CentralAuth
+    ) {
       return true;
     }
 

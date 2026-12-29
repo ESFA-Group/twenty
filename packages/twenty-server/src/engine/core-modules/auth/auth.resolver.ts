@@ -67,6 +67,7 @@ import { LoginTokenJwtPayload } from 'src/engine/core-modules/auth/types/login-t
 import { CaptchaGuard } from 'src/engine/core-modules/captcha/captcha.guard';
 import { WorkspaceCreationCaptchaGuard } from 'src/engine/core-modules/captcha/workspace-creation-captcha.guard';
 import { CaptchaGraphqlApiExceptionFilter } from 'src/engine/core-modules/captcha/filters/captcha-graphql-api-exception.filter';
+import { assertCentralAuthLoginAccessOrThrow } from 'src/engine/core-modules/central-auth/assert-central-auth-login-access-or-throw.util';
 import { SubdomainAvailabilityDTO } from 'src/engine/core-modules/domain/subdomain-manager/dtos/subdomain-availability.dto';
 import { WorkspaceCreationDefaultsDTO } from 'src/engine/core-modules/domain/subdomain-manager/dtos/workspace-creation-defaults.dto';
 import { SubdomainManagerService } from 'src/engine/core-modules/domain/subdomain-manager/services/subdomain-manager.service';
@@ -498,6 +499,12 @@ export class AuthResolver {
 
     const user = await this.userService.findUserByEmailOrThrow(email);
 
+    assertCentralAuthLoginAccessOrThrow({
+      loginToken: loginTokenPayload,
+      user,
+      workspace,
+    });
+
     await this.authService.checkIsEmailVerified(user.isEmailVerified);
 
     await this.twoFactorAuthenticationService.validateStrategy(
@@ -513,6 +520,7 @@ export class AuthResolver {
       email,
       workspace.id,
       authProvider,
+      loginTokenPayload.centralAuthIdentity?.userId,
     );
 
     await this.userSessionService.issueSessionForTokenPair({
@@ -544,6 +552,12 @@ export class AuthResolver {
 
     const user = await this.userService.findUserByEmailOrThrow(email);
 
+    assertCentralAuthLoginAccessOrThrow({
+      loginToken: loginTokenPayload,
+      user,
+      workspace,
+    });
+
     await this.authService.checkIsEmailVerified(user.isEmailVerified);
 
     const { provisioningUri, isTwoFactorAuthenticationReset } =
@@ -564,6 +578,7 @@ export class AuthResolver {
       email,
       workspace.id,
       authProvider,
+      loginTokenPayload.centralAuthIdentity?.userId,
     );
 
     await this.userSessionService.issueSessionForTokenPair({
@@ -963,6 +978,12 @@ export class AuthResolver {
       tokenPayload.workspaceId,
     );
 
+    assertCentralAuthLoginAccessOrThrow({
+      loginToken: tokenPayload,
+      user,
+      workspace,
+    });
+
     let authTokens: AuthTokens;
 
     if (tokenPayload.authProvider === AuthProviderEnum.Impersonation) {
@@ -998,6 +1019,7 @@ export class AuthResolver {
         user.email,
         workspace.id,
         tokenPayload.authProvider,
+        tokenPayload.centralAuthIdentity?.userId,
       );
     }
 

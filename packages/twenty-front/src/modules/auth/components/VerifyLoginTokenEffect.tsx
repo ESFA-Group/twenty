@@ -25,8 +25,22 @@ export const VerifyLoginTokenEffect = () => {
 
     hasVerifiedRef.current = true;
 
-    if (isDefined(loginToken)) {
-      verifyLoginToken(loginToken);
+    const fragmentLoginToken = new URLSearchParams(
+      window.location.hash.slice(1),
+    ).get('loginToken');
+
+    if (isDefined(fragmentLoginToken)) {
+      window.history.replaceState(
+        window.history.state,
+        '',
+        `${window.location.pathname}${window.location.search}`,
+      );
+    }
+
+    const token = loginToken ?? fragmentLoginToken;
+
+    if (isDefined(token)) {
+      verifyLoginToken(token);
     } else if (!isLogged) {
       navigate(AppPath.SignInUp);
     }

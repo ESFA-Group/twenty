@@ -7,5 +7,6 @@ export type LoginTokenJwtPayload = CommonPropertiesJwtPayload & {
   workspaceId: string;
   authProvider: AuthProviderEnum;
   impersonatorUserWorkspaceId?: string;
+  centralAuthIdentity?: { subject: string; userId: string };
   jti?: string;
 };

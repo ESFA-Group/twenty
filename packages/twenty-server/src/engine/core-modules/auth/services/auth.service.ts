@@ -448,6 +448,7 @@ export class AuthService {
     email: string,
     workspaceId: string,
     authProvider: AuthProviderEnum,
+    expectedUserId?: string,
   ): Promise<AuthTokens> {
     if (!email) {
       throw new AuthException(
@@ -465,6 +466,14 @@ export class AuthService {
       user,
       new AuthException('User not found', AuthExceptionCode.USER_NOT_FOUND),
     );
+
+    // The address may have changed owners since the login token was issued.
+    if (isDefined(expectedUserId) && user.id !== expectedUserId) {
+      throw new AuthException(
+        'Login identity has changed',
+        AuthExceptionCode.UNAUTHENTICATED,
+      );
+    }
 
     user.passwordHash = '';
 
