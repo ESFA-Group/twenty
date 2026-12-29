@@ -1,0 +1,168 @@
+name: Fork Release Validation
+
+on:
+  push:
+    branches: [deploy/we]
+
+permissions:
+  contents: read
+
+env:
+  TELEMETRY_ENABLED: 'false'
+
+jobs:
+  server-validation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      redis:
+        image: redis:8
+        ports:
+          - 6379:6379
+      clickhouse:
+        image: clickhouse/clickhouse-server:25.8.8
+        env:
+          CLICKHOUSE_PASSWORD: clickhousePassword
+        ports:
+          - 8123:8123
+          - 9000:9000
+        options: >-
+          --health-cmd "clickhouse-client --user=default --password=clickhousePassword --query='SELECT 1'"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - name: Install dependencies
+        uses: ./.github/actions/yarn-install
+      - name: Prepare server
+        run: |
+          npx nx build twenty-shared
+          npx nx reset:env twenty-server
+          npx nx reset:env twenty-front
+          npx nx build twenty-server
+      - name: Initialize databases
+        run: |
+          export PGPASSWORD=postgres
+          psql -h localhost -U postgres -d postgres -c 'CREATE DATABASE "default";'
+          psql -h localhost -U postgres -d postgres -c 'CREATE DATABASE "test";'
+          npx nx run twenty-server:database:init:prod
+      - name: Check for missing migrations
+        run: |
+          npx nx run twenty-server:database:migrate:generate --excludeTaskDependencies -- --name pending-migration-check
+          if [[ -n "$(git status --porcelain -- packages/twenty-server/src/database/commands/upgrade-version-command)" ]]; then
+            git status --short -- packages/twenty-server/src/database/commands/upgrade-version-command
+            echo "::error::Database schema changes require a committed migration."
+            exit 1
+          fi
+      - name: Check generated GraphQL clients
+        run: |
+          (cd packages/twenty-server && exec node dist/main.js) > /tmp/twenty-validation.log 2>&1 &
+          server_pid=$!
+          trap 'kill "$server_pid" 2>/dev/null || true' EXIT
+          curl --retry 60 --retry-connrefused --retry-delay 2 --retry-max-time 180 --fail http://localhost:3000/healthz
+
+          npx nx run twenty-front:graphql:generate
+          npx nx run twenty-front:graphql:generate --configuration=metadata
+          npx nx run twenty-front:graphql:generate --configuration=admin
+          npx nx run twenty-client-sdk:generate-metadata-client
+
+          generated_paths=(
+            packages/twenty-front/src/generated
+            packages/twenty-front/src/generated-metadata
+            packages/twenty-front/src/generated-admin
+            packages/twenty-client-sdk/src/metadata/generated
+          )
+          if [[ -n "$(git status --porcelain -- "${generated_paths[@]}")" ]]; then
+            git status --short -- "${generated_paths[@]}"
+            echo "::error::Generated GraphQL clients are out of date."
+            exit 1
+          fi
+      - name: Run local authentication integration tests
+        env:
+          NODE_ENV: test
+          CLICKHOUSE_URL: http://default:clickhousePassword@localhost:8123/twenty
+          CLICKHOUSE_PASSWORD: clickhousePassword
+          NODE_OPTIONS: --max-old-space-size=12288
+        run: |
+          npx nx clickhouse:migrate twenty-server
+          npx nx database:reset twenty-server --excludeTaskDependencies
+          npx nx run twenty-server:test:integration --testPathPattern='graphql/suites/auth/(two-factor-authentication|user-sessions|sign-in-with-unverified-email)'
+      - name: Print server logs
+        if: failure()
+        run: |
+          if [[ -f /tmp/twenty-validation.log ]]; then
+            tail -n 150 /tmp/twenty-validation.log
+          fi
+
+  docker-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: packages/twenty-docker
+    steps:
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - name: Configure Docker Hub mirror
+        run: |
+          echo '{"registry-mirrors":["https://mirror.gcr.io"]}' | sudo tee /etc/docker/daemon.json
+          sudo systemctl restart docker
+      - name: Build production image
+        working-directory: .
+        run: docker build --target twenty -f packages/twenty-docker/twenty/Dockerfile -t twenty-fork-validation:local .
+      - name: Prepare compose
+        run: |
+          cp .env.example .env
+          {
+            echo "ENCRYPTION_KEY=$(openssl rand -base64 32)"
+            echo "PG_DATABASE_PASSWORD=$(openssl rand -hex 16)"
+          } >> .env
+          cat > docker-compose.ci.yml <<'EOF'
+          services:
+            server:
+              image: twenty-fork-validation:local
+              pull_policy: never
+              restart: "no"
+              environment:
+                TELEMETRY_ENABLED: "false"
+            worker:
+              image: twenty-fork-validation:local
+              pull_policy: never
+              restart: "no"
+              environment:
+                TELEMETRY_ENABLED: "false"
+          EOF
+      - name: Smoke test server and worker
+        run: |
+          docker compose -f docker-compose.yml -f docker-compose.ci.yml up -d --wait --wait-timeout 300
+          curl --fail http://localhost:3000/healthz
+          sleep 30
+          docker compose -f docker-compose.yml -f docker-compose.ci.yml ps --status running --services | grep -Fx worker
+          curl --fail http://localhost:3000/healthz
+          curl --fail --location -H 'Accept: text/html' http://localhost:3000/ -o /tmp/twenty-index.html
+          grep -qi '<!doctype html>' /tmp/twenty-index.html
+      - name: Stop smoke test
+        if: always()
+        run: |
+          if [[ -f docker-compose.ci.yml ]]; then
+            docker compose -f docker-compose.yml -f docker-compose.ci.yml logs --no-color
+            docker compose -f docker-compose.yml -f docker-compose.ci.yml down
+          fi

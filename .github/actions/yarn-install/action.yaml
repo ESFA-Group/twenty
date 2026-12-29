@@ -1,6 +1,8 @@
 name: Yarn Install
+description: Install and cache workspace dependencies using the pinned Yarn release
 inputs:
   node-version:
+    description: Node.js version to install
     required: false
     default: '26'
 

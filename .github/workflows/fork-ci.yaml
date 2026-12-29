@@ -1,0 +1,51 @@
+name: Fork CI
+
+on:
+  push:
+    branches: [dev/eyeholeman0]
+  pull_request:
+    branches: [dev/eyeholeman0]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      NODE_OPTIONS: --max-old-space-size=6144
+    steps:
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install dependencies
+        uses: ./.github/actions/yarn-install
+      - name: Build shared package
+        run: npx nx build twenty-shared
+      - name: Prepare test environment
+        run: npx nx run-many -t reset:env -p twenty-front twenty-server
+      - name: Central sign-in regression tests (server)
+        run: >-
+          npx nx run twenty-server:test:ci
+          --args="--runTestsByPath
+          src/engine/core-modules/central-auth/central-auth.controller.spec.ts
+          src/engine/core-modules/central-auth/central-auth.service.spec.ts"
+      - name: Central sign-in regression tests (front)
+        run: >-
+          npx nx run twenty-front:test:ci
+          --args="--runTestsByPath
+          src/modules/auth/components/__tests__/VerifyLoginTokenEffect.test.tsx
+          src/modules/auth/sign-in-up/components/internal/__tests__/SignInUpWithCentralAuth.test.tsx"
+      - name: Check affected application packages
+        # Compare with main so canceled runs never leave unchecked fork changes.
+        run: >-
+          npx nx affected -t lint,typecheck,test --base=origin/main --head=HEAD
+          --exclude='*,!tag:scope:backend,!tag:scope:frontend,!tag:scope:shared'
+          --parallel=1 --nxBail --outputStyle=stream
